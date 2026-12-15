@@ -135,6 +135,7 @@ type charInfo struct {
 type TTY struct {
 	in                *os.File
 	out               *os.File
+	ownsOutput        bool
 	st                uint32
 	rs                []rune
 	ws                chan WINSIZE
@@ -154,16 +155,11 @@ func readConsoleInput(fd uintptr, record *inputRecord) (err error) {
 
 func open(path string) (*TTY, error) {
 	tty := new(TTY)
-	if false && isatty.IsTerminal(os.Stdin.Fd()) {
-		tty.in = os.Stdin
-	} else {
-		in, err := syscall.Open("CONIN$", syscall.O_RDWR, 0)
-		if err != nil {
-			return nil, err
-		}
-
-		tty.in = os.NewFile(uintptr(in), "/dev/tty")
+	in, err := syscall.Open("CONIN$", syscall.O_RDWR, 0)
+	if err != nil {
+		return nil, err
 	}
+	tty.in = os.NewFile(uintptr(in), "/dev/tty")
 
 	if isatty.IsTerminal(os.Stdout.Fd()) {
 		tty.out = os.Stdout
@@ -175,6 +171,7 @@ func open(path string) (*TTY, error) {
 		}
 
 		tty.out = os.NewFile(uintptr(out), "/dev/tty")
+		tty.ownsOutput = true
 	}
 
 	h := tty.in.Fd()
@@ -358,7 +355,13 @@ func (tty *TTY) close() error {
 	procSetConsoleMode.Call(tty.in.Fd(), uintptr(tty.st))
 	tty.sigwinchCtxCancel()
 	close(tty.ws)
-	return nil
+	err := tty.in.Close()
+	if tty.ownsOutput {
+		if outErr := tty.out.Close(); err == nil {
+			err = outErr
+		}
+	}
+	return err
 }
 
 func (tty *TTY) size() (int, int, error) {
