@@ -1,10 +1,53 @@
 package tty
 
 import (
+	"errors"
 	"os"
 	"syscall"
 	"testing"
+	"time"
 )
+
+func TestCloseWhileReading(t *testing.T) {
+	device, err := Open()
+	if err != nil {
+		t.Skipf("Windows console unavailable: %v", err)
+	}
+	readDone := make(chan error, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		for {
+			if _, _, err := device.ReadRune(); err != nil {
+				readDone <- err
+				return
+			}
+		}
+	}()
+	<-started
+	time.Sleep(100 * time.Millisecond)
+	closed := make(chan error, 1)
+	go func() { closed <- device.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while ReadRune was blocked")
+	}
+	select {
+	case err := <-readDone:
+		if !errors.Is(err, os.ErrClosed) {
+			t.Fatalf("ReadRune error = %v, want os.ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadRune did not return after Close")
+	}
+	if _, _, err := device.ReadRune(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("ReadRune after Close error = %v, want os.ErrClosed", err)
+	}
+}
 
 func TestCloseWindowsConsoleHandles(t *testing.T) {
 	handle, err := syscall.Open("CONOUT$", syscall.O_RDWR, 0)
