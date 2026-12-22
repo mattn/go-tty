@@ -9,11 +9,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/mattn/go-isatty"
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -135,12 +137,16 @@ type charInfo struct {
 type TTY struct {
 	in                *os.File
 	out               *os.File
+	ownsOutput        bool
 	st                uint32
 	rs                []rune
 	ws                chan WINSIZE
 	sigwinchCtx       context.Context
 	sigwinchCtxCancel context.CancelFunc
 	readNextKeyUp     bool
+	closeEvent        windows.Handle
+	readMu            sync.Mutex
+	closeMu           sync.Mutex
 }
 
 func readConsoleInput(fd uintptr, record *inputRecord) (err error) {
@@ -154,16 +160,11 @@ func readConsoleInput(fd uintptr, record *inputRecord) (err error) {
 
 func open(path string) (*TTY, error) {
 	tty := new(TTY)
-	if false && isatty.IsTerminal(os.Stdin.Fd()) {
-		tty.in = os.Stdin
-	} else {
-		in, err := syscall.Open("CONIN$", syscall.O_RDWR, 0)
-		if err != nil {
-			return nil, err
-		}
-
-		tty.in = os.NewFile(uintptr(in), "/dev/tty")
+	in, err := syscall.Open("CONIN$", syscall.O_RDWR, 0)
+	if err != nil {
+		return nil, err
 	}
+	tty.in = os.NewFile(uintptr(in), "/dev/tty")
 
 	if isatty.IsTerminal(os.Stdout.Fd()) {
 		tty.out = os.Stdout
@@ -175,6 +176,7 @@ func open(path string) (*TTY, error) {
 		}
 
 		tty.out = os.NewFile(uintptr(out), "/dev/tty")
+		tty.ownsOutput = true
 	}
 
 	h := tty.in.Fd()
@@ -184,6 +186,14 @@ func open(path string) (*TTY, error) {
 		return nil, err
 	}
 	tty.st = st
+	tty.closeEvent, err = windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		tty.in.Close()
+		if tty.ownsOutput {
+			tty.out.Close()
+		}
+		return nil, err
+	}
 
 	st &^= enableEchoInput
 	st &^= enableInsertMode
@@ -207,13 +217,25 @@ func (tty *TTY) buffered() bool {
 }
 
 func (tty *TTY) readRune() (rune, int, error) {
+	tty.readMu.Lock()
+	defer tty.readMu.Unlock()
+	if tty.sigwinchCtx.Err() != nil {
+		return 0, 0, os.ErrClosed
+	}
 	if len(tty.rs) > 0 {
 		r := tty.rs[0]
 		tty.rs = tty.rs[1:]
 		return r, 1, nil
 	}
+	ready, err := windows.WaitForMultipleObjects([]windows.Handle{tty.closeEvent, windows.Handle(tty.in.Fd())}, false, windows.INFINITE)
+	if err != nil {
+		return 0, 0, err
+	}
+	if ready == windows.WAIT_OBJECT_0 {
+		return 0, 0, os.ErrClosed
+	}
 	var ir inputRecord
-	err := readConsoleInput(tty.in.Fd(), &ir)
+	err = readConsoleInput(tty.in.Fd(), &ir)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -355,10 +377,29 @@ func (tty *TTY) readRune() (rune, int, error) {
 }
 
 func (tty *TTY) close() error {
-	procSetConsoleMode.Call(tty.in.Fd(), uintptr(tty.st))
+	tty.closeMu.Lock()
+	defer tty.closeMu.Unlock()
+	if tty.sigwinchCtx.Err() != nil {
+		return os.ErrClosed
+	}
+	if err := windows.SetEvent(tty.closeEvent); err != nil {
+		return err
+	}
 	tty.sigwinchCtxCancel()
+	tty.readMu.Lock()
+	defer tty.readMu.Unlock()
+	procSetConsoleMode.Call(tty.in.Fd(), uintptr(tty.st))
 	close(tty.ws)
-	return nil
+	err := tty.in.Close()
+	if eventErr := windows.CloseHandle(tty.closeEvent); err == nil {
+		err = eventErr
+	}
+	if tty.ownsOutput {
+		if outErr := tty.out.Close(); err == nil {
+			err = outErr
+		}
+	}
+	return err
 }
 
 func (tty *TTY) size() (int, int, error) {
