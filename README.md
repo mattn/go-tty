@@ -1,6 +1,10 @@
 # go-tty
 
-Simple tty utility
+go-tty lets Go programs read input directly from a terminal and query its size.
+
+- Read one rune at a time with `ReadRune`, or a line with `ReadString`.
+- Use `ReadPassword` to display asterisks as you type, or `ReadPasswordNoEcho` to keep the input hidden.
+- Get the terminal's columns and rows with `Size`. `SizePixel` also returns the width and height in pixels when the terminal supports it.
 
 ## Usage
 
