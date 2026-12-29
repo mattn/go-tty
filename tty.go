@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var linefeed = []byte{'\n'}
@@ -113,10 +114,12 @@ func (tty *TTY) ReadPasswordNoEcho() (string, error) {
 
 func (tty *TTY) ReadPasswordClear() (string, error) {
 	s, err := tty.readString(displayMask)
+	// displayMask writes one asterisk per rune.
+	n := utf8.RuneCountInString(s)
 	tty.Output().Write([]byte(
-		strings.Repeat("\b", len(s)) +
-			strings.Repeat(" ", len(s)) +
-			strings.Repeat("\b", len(s))))
+		strings.Repeat("\b", n) +
+			strings.Repeat(" ", n) +
+			strings.Repeat("\b", n)))
 	return s, err
 }
 

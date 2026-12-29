@@ -4,12 +4,14 @@
 package tty
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -134,5 +136,28 @@ func TestOpenDevicePTYLifecycle(t *testing.T) {
 	}
 	if _, err := replacement.Write([]byte("still open")); err != nil {
 		t.Errorf("reused descriptor was closed: %v", err)
+	}
+}
+
+func TestReadPasswordClearMultibyte(t *testing.T) {
+	out, err := os.CreateTemp(t.TempDir(), "output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+
+	tty := &TTY{bin: bufio.NewReader(strings.NewReader("aé中\r")), out: out}
+	got, err := tty.ReadPasswordClear()
+	if err != nil || got != "aé中" {
+		t.Fatalf("ReadPasswordClear() = %q, %v; want %q, nil", got, err, "aé中")
+	}
+
+	output, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "***\b\b\b   \b\b\b"
+	if string(output) != want {
+		t.Errorf("output = %q, want %q", output, want)
 	}
 }
